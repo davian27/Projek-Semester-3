@@ -1,0 +1,6 @@
+Flask>=2.2.0
+opencv-python-headless>=4.6.0
+numpy>=1.21.0
+Pillow>=9.0.0
+guzzlehttp-compat>=1.0.0
+face_recognition>=1.3.0

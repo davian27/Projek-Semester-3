@@ -1,0 +1,3 @@
+<resources>
+    <dimen name="camera_preview_height">320dp</dimen>
+</resources>

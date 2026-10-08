@@ -1,0 +1,36 @@
+/.phpunit.cache
+/node_modules
+/public/build
+/public/hot
+/public/storage
+/storage/*.key
+/vendor
+.env
+.env.backup
+.env.production
+Homestead.json
+Homestead.yaml
+auth.json
+npm-debug.log
+yarn-error.log
+/.fleet
+/.idea
+/.vscode
+
+# Local Android/Gradle configuration and signing material
+android-attendance/local.properties
+android-attendance/.gradle/
+android-attendance/**/build/
+android-attendance/**/*.jks
+android-attendance/**/*.keystore
+android-attendance/**/*.p12
+android-attendance/**/google-services.json
+
+# Local face data is biometric data and must never be committed
+face-service/.venv/
+face-service/embeddings/*
+face-service/known_faces/*
+
+# Runtime Laravel data, uploaded images, and local settings
+/storage/app/*
+!/storage/app/.gitignore
