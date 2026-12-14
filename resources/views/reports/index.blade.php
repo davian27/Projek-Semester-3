@@ -9,9 +9,12 @@
         <p class="text-secondary small mb-0">Filter rentang tanggal dan cetak rekapitulasi kehadiran siswa/pengguna.</p>
     </div>
     <div class="d-flex gap-2">
-        <button onclick="window.print()" class="btn btn-outline-secondary">
-            <i class="bi bi-printer me-1"></i> Cetak PDF / Print
-        </button>
+        <a href="{{ route('reports.export.excel', request()->query()) }}" class="btn btn-outline-success">
+            <i class="bi bi-file-earmark-excel me-1"></i> Ekspor Excel
+        </a>
+        <a href="{{ route('reports.print', request()->query()) }}" class="btn btn-outline-secondary" target="_blank" rel="noopener">
+            <i class="bi bi-file-earmark-pdf me-1"></i> Cetak / Simpan PDF
+        </a>
     </div>
 </div>
 
@@ -79,6 +82,7 @@
                         <th>No</th>
                         <th>Tanggal</th>
                         <th>Waktu</th>
+                        <th>Sesi Absensi</th>
                         <th>Nama Pengguna</th>
                         <th>NIS/NIM</th>
                         <th>Kelas</th>
@@ -92,6 +96,7 @@
                             <td>{{ $index + 1 }}</td>
                             <td>{{ $item->date }}</td>
                             <td>{{ $item->time }}</td>
+                            <td>{{ match($item->type) { 'masuk' => 'Masuk Pagi', 'istirahat' => 'Istirahat', 'pulang' => 'Pulang', default => ucfirst($item->type ?? 'masuk') } }}</td>
                             <td class="fw-semibold">{{ $item->user->name ?? '-' }}</td>
                             <td>{{ $item->user->nis_nim ?? '-' }}</td>
                             <td>{{ $item->user->kelas ?? '-' }}</td>
@@ -108,7 +113,7 @@
                         </tr>
                     @empty
                         <tr>
-                            <td colspan="8" class="text-center py-4 text-muted">Tidak ada data absensi untuk filter ini.</td>
+                            <td colspan="9" class="text-center py-4 text-muted">Tidak ada data absensi untuk filter ini.</td>
                         </tr>
                     @endforelse
                 </tbody>

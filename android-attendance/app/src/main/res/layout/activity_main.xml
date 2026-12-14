@@ -429,7 +429,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="Hadap ke depan, jangan terlalu dekat, dan pastikan wajah terlihat jelas."
+                    android:text="Saat menekan tombol, tetap berada di depan kamera, tatap lensa, dan kedipkan mata sekali. Pastikan wajah terlihat jelas."
                     android:textColor="#657D98"
                     android:textSize="13sp" />
 
@@ -462,7 +462,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
                     android:gravity="center"
-                    android:text="Pastikan hanya satu wajah berada di depan kamera."
+                    android:text="Verifikasi mengambil beberapa frame kamera untuk memeriksa kedipan dan kecocokan wajah."
                     android:textColor="#46617D"
                     android:textSize="12sp" />
 
@@ -473,7 +473,7 @@
                     android:layout_marginTop="12dp"
                     android:background="@drawable/bg_primary_button"
                     android:backgroundTint="@null"
-                    android:text="Ambil Foto &amp; Verifikasi"
+                    android:text="Mulai Verifikasi Wajah"
                     android:textAllCaps="false"
                     android:textColor="#FFFFFF"
                     android:textSize="15sp"
@@ -518,7 +518,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:gravity="center"
-                    android:text="Foto sedang dicocokkan dengan data wajah pada kartu RFID. Mohon tunggu sebentar."
+                    android:text="Tetap berada di depan kamera dan tatap lensa sampai verifikasi selesai. Kedipan Anda sedang diperiksa bersama kecocokan wajah."
                     android:textColor="#657D98"
                     android:textSize="13sp" />
             </LinearLayout>
@@ -604,6 +604,16 @@
                             android:layout_marginTop="2dp"
                             android:textColor="#70859D"
                             android:textSize="12sp" />
+
+                        <TextView
+                            android:id="@+id/resultSession"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="7dp"
+                            android:text="ABSENSI MASUK PAGI"
+                            android:textColor="#176DC4"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
 
                         <TextView
                             android:id="@+id/resultStatus"

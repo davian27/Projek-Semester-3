@@ -48,19 +48,21 @@
                         <div class="col-12 col-md-6">
                             <label for="toleransi_terlambat" class="form-label fw-semibold">Toleransi Keterlambatan</label>
                             <div class="input-group">
-                                <input type="number" id="toleransi_terlambat" name="toleransi_terlambat" class="form-control @error('toleransi_terlambat') is-invalid @enderror" min="0" max="120" value="{{ old('toleransi_terlambat', $settings['toleransi_terlambat'] ?? 15) }}" required>
+                                <input type="number" id="toleransi_terlambat" name="toleransi_terlambat" class="form-control @error('toleransi_terlambat') is-invalid @enderror" min="0" max="120" value="{{ old('toleransi_terlambat', $settings['toleransi_terlambat'] ?? 30) }}" required>
                                 <span class="input-group-text">Menit</span>
                             </div>
                             @error('toleransi_terlambat')<div class="text-danger small mt-1">{{ $message }}</div>@enderror
-                            <div class="form-text">Batas waktu setelah jam sesi sebelum status berubah menjadi terlambat.</div>
+                            <div class="form-text">Default 30 menit. Setelah batas ini, sesi ditutup dan absensi tidak dapat dicatat.</div>
                         </div>
                     </div>
 
                     <div class="alert alert-primary border-0 bg-primary-subtle text-primary-emphasis small mt-4 mb-4">
                         <div class="fw-bold mb-1"><i class="bi bi-info-circle-fill me-1"></i> Cara penentuan sesi</div>
                         <ul class="mb-0 ps-3">
-                            <li>Sesi Masuk, Istirahat, atau Pulang dipilih dari jadwal yang paling dekat dengan waktu scan.</li>
-                            <li>Scan yang melewati jam sesi terpilih ditambah toleransi akan berstatus <strong>terlambat</strong>.</li>
+                            <li>Sesi Masuk Pagi, Istirahat, atau Pulang dipilih dari jadwal yang paling dekat dengan waktu tap RFID.</li>
+                            <li>Setelah jam sesi, absensi masih diterima sampai batas toleransi dan berstatus <strong>terlambat</strong>.</li>
+                            <li>Jika waktu tap melewati batas toleransi, sesi ditutup dan absensi tidak dicatat.</li>
+                            <li>Satu pengguna hanya dapat mencatat satu absensi untuk setiap sesi pada hari yang sama.</li>
                         </ul>
                     </div>
 

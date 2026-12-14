@@ -13,6 +13,23 @@
     </button>
 </div>
 
+<div class="card mb-4 border-start border-4 {{ $faceTestMode ? 'border-warning' : 'border-secondary' }}">
+    <div class="card-body d-flex flex-column flex-lg-row justify-content-between align-items-lg-center gap-3">
+        <div>
+            <h5 class="fw-bold mb-1"><i class="bi bi-camera-video me-2" aria-hidden="true"></i>Uji pengenalan wajah melalui Android</h5>
+            <p class="text-secondary small mb-0">Saat aktif, tap RFID baru akan membuka sesi uji di aplikasi Android. Hasil verifikasi dapat diulang selama sesi aktif dan tidak dicatat sebagai presensi.</p>
+        </div>
+        <form action="{{ route('devices.face-test-mode') }}" method="POST" class="d-flex align-items-center gap-3">
+            @csrf
+            <input type="hidden" name="face_test_mode" value="{{ $faceTestMode ? '0' : '1' }}">
+            <span class="badge {{ $faceTestMode ? 'text-bg-warning' : 'text-bg-secondary' }}">{{ $faceTestMode ? 'MODE UJI AKTIF' : 'MODE UJI NONAKTIF' }}</span>
+            <button type="submit" class="btn {{ $faceTestMode ? 'btn-outline-danger' : 'btn-warning' }}">
+                {{ $faceTestMode ? 'Matikan uji' : 'Aktifkan uji' }}
+            </button>
+        </form>
+    </div>
+</div>
+
 <div class="row g-4">
     @forelse($devices as $device)
         <div class="col-12 col-md-6 col-lg-4">

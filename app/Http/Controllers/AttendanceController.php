@@ -82,6 +82,27 @@ class AttendanceController extends Controller
     }
 
     /**
+     * Close pending RFID sessions previously claimed by this Android station.
+     * This prevents an unfinished test token from being resumed after restart.
+     */
+    public function closeStationSessions(Request $request)
+    {
+        $validated = $request->validate([
+            'station_id' => ['required', 'uuid'],
+        ]);
+
+        $closed = VerificationToken::where('claimed_by', $validated['station_id'])
+            ->where('used', false)
+            ->where('expires_at', '>', now())
+            ->update(['used' => true]);
+
+        return response()->json([
+            'success' => true,
+            'closed_sessions' => $closed,
+        ]);
+    }
+
+    /**
      * API to check if an active RFID verification session token exists.
      */
     public function checkActiveRfidSession(Request $request)
@@ -107,6 +128,7 @@ class AttendanceController extends Controller
         $activeToken = VerificationToken::with('user')
             ->where('used', false)
             ->where('expires_at', '>', now())
+            ->when($request->query('client') !== 'android', fn ($query) => $query->where('is_test', false))
             ->where(function ($query) use ($stationId) {
                 $query->whereNull('claimed_by')->orWhere('claimed_by', $stationId);
             })
@@ -130,6 +152,41 @@ class AttendanceController extends Controller
 
             $timestamp = $activeToken->created_at ? $activeToken->created_at->timestamp : now()->timestamp;
             if ($activeToken->user) {
+                $attendanceAt = $activeToken->created_at ?: now();
+                $isTest = (bool) $activeToken->is_test;
+                $session = $this->resolveAttendanceSession($attendanceAt, SettingController::getSettings());
+
+                if (!$isTest && $session['closed']) {
+                    $activeToken->update(['used' => true]);
+
+                    return response()->json([
+                        'active' => false,
+                        'attendance_closed' => true,
+                        'session_type' => $session['type'],
+                        'session_label' => $session['label'],
+                        'message' => "Absensi {$session['name']} telah ditutup karena batas toleransi {$session['tolerance']} menit sudah terlewati.",
+                        'created_at_timestamp' => $timestamp,
+                    ]);
+                }
+
+                $existingAttendance = $isTest ? null : Attendance::where('user_id', $activeToken->user->id)
+                    ->whereDate('date', $attendanceAt->toDateString())
+                    ->where('type', $session['type'])
+                    ->first();
+
+                if ($existingAttendance) {
+                    $activeToken->update(['used' => true]);
+
+                    return response()->json([
+                        'active' => false,
+                        'already_recorded' => true,
+                        'session_type' => $session['type'],
+                        'session_label' => $session['label'],
+                        'message' => "Absensi {$session['name']} sudah tercatat pada pukul {$existingAttendance->time}.",
+                        'created_at_timestamp' => $timestamp,
+                    ]);
+                }
+
                 $faceRegistered = (bool) $activeToken->user->face_registered
                     && $activeToken->user->faceRegistrations()->exists();
                 if (!$faceRegistered) {
@@ -154,6 +211,7 @@ class AttendanceController extends Controller
                     'kelas' => $activeToken->user->kelas,
                     'rfid_uid' => $activeToken->rfid_uid,
                     'face_registered' => $faceRegistered,
+                    'test_mode' => $isTest,
                     'created_at_timestamp' => $timestamp,
                 ]);
             } else {
@@ -180,16 +238,19 @@ class AttendanceController extends Controller
         $request->validate([
             'token' => ['required', 'string', 'size:32', 'regex:/^[A-Za-z0-9]+$/'],
             'station_id' => ['required', 'uuid'],
-            'image' => ['required', 'string', 'max:' . Base64Image::MAX_ENCODED_LENGTH],
+            'images' => ['required', 'array', 'min:6', 'max:10'],
+            'images.*' => ['required', 'string', 'max:300000'],
         ]);
 
-        if (Base64Image::decode($request->input('image')) === null) {
-            return response()->json([
-                'success' => false,
-                'matched' => false,
-                'retryable' => true,
-                'message' => 'Foto harus berupa JPG, PNG, atau WebP yang valid dan berukuran maksimal 1,5 MB.',
-            ], 422);
+        foreach ($request->input('images') as $index => $image) {
+            if (Base64Image::decode($image) === null) {
+                return response()->json([
+                    'success' => false,
+                    'matched' => false,
+                    'retryable' => true,
+                    'message' => 'Frame ke-' . ($index + 1) . ' tidak valid. Pastikan kamera aktif dan coba lagi.',
+                ], 422);
+            }
         }
 
         $verification = VerificationToken::where('token', $request->token)
@@ -213,6 +274,92 @@ class AttendanceController extends Controller
             ], 404);
         }
 
+        if ($verification->is_test) {
+            if (!(bool) (SettingController::getSettings()['face_test_mode'] ?? false)) {
+                $verification->update(['used' => true]);
+                return response()->json([
+                    'success' => false,
+                    'matched' => false,
+                    'test_mode' => true,
+                    'retryable' => false,
+                    'message' => 'Mode uji pengenalan wajah telah dimatikan oleh administrator.',
+                ], 409);
+            }
+
+            if (!$user->face_registered || !$user->faceRegistrations()->exists()) {
+                return response()->json([
+                    'success' => false,
+                    'matched' => false,
+                    'test_mode' => true,
+                    'retryable' => true,
+                    'message' => 'Wajah pengguna belum terdaftar. Daftarkan wajah lalu ulangi tes.',
+                ]);
+            }
+
+            $verifyResult = $this->faceService->verify($user->id, $request->images);
+            $confidence = (float) ($verifyResult['confidence'] ?? 0);
+            $matched = (bool) ($verifyResult['match'] ?? false)
+                && (bool) ($verifyResult['liveness_passed'] ?? false)
+                && $confidence >= self::MIN_FACE_CONFIDENCE;
+
+            return response()->json([
+                'success' => (bool) ($verifyResult['success'] ?? false),
+                'matched' => $matched,
+                'test_mode' => true,
+                'retryable' => true,
+                'liveness_passed' => (bool) ($verifyResult['liveness_passed'] ?? false),
+                'confidence' => number_format($confidence * 100, 1),
+                'distance' => isset($verifyResult['distance']) ? (float) $verifyResult['distance'] : null,
+                'user' => [
+                    'name' => $user->name,
+                    'nis_nim' => $user->nis_nim,
+                    'kelas' => $user->kelas,
+                ],
+                'message' => $verifyResult['message'] ?? 'Tes verifikasi wajah selesai.',
+            ]);
+        }
+
+        // Use the RFID tap time so face-processing latency cannot push an
+        // on-time scan beyond the cutoff.
+        $attendanceAt = $verification->created_at ?: now();
+        $attendanceSession = $this->resolveAttendanceSession(
+            $attendanceAt,
+            SettingController::getSettings()
+        );
+
+        if ($attendanceSession['closed']) {
+            $verification->update(['used' => true]);
+
+            return response()->json([
+                'success' => false,
+                'matched' => false,
+                'attendance_closed' => true,
+                'session_type' => $attendanceSession['type'],
+                'session_label' => $attendanceSession['label'],
+                'retryable' => false,
+                'message' => "Absensi {$attendanceSession['name']} telah ditutup karena batas toleransi {$attendanceSession['tolerance']} menit sudah terlewati.",
+            ]);
+        }
+
+        $existingAttendance = Attendance::where('user_id', $user->id)
+            ->whereDate('date', $attendanceAt->toDateString())
+            ->where('type', $attendanceSession['type'])
+            ->first();
+
+        if ($existingAttendance) {
+            $verification->update(['used' => true]);
+
+            return response()->json([
+                'success' => false,
+                'matched' => false,
+                'already_recorded' => true,
+                'session_type' => $attendanceSession['type'],
+                'session_label' => $attendanceSession['label'],
+                'retryable' => false,
+                'message' => "Absensi {$attendanceSession['name']} sudah tercatat pada pukul {$existingAttendance->time}.",
+            ]);
+        }
+
         // If user face is not registered, return rejected response
         if (!$user->face_registered || !$user->faceRegistrations()->exists()) {
             $verification->update(['used' => true]);
@@ -229,18 +376,20 @@ class AttendanceController extends Controller
         }
 
         // Call Python Face Recognition Service
-        $verifyResult = $this->faceService->verify($user->id, $request->image);
+        $verifyResult = $this->faceService->verify($user->id, $request->images);
 
         $confidence = floatval($verifyResult['confidence'] ?? 0);
         $distance = isset($verifyResult['distance']) ? floatval($verifyResult['distance']) : null;
         $matched = (bool) ($verifyResult['match'] ?? false)
+            && (bool) ($verifyResult['liveness_passed'] ?? false)
             && $confidence >= self::MIN_FACE_CONFIDENCE;
 
         // Keep the RFID session open when the face needs another attempt.
         if (!$matched) {
             $recognitionMessage = strtolower((string) ($verifyResult['message'] ?? ''));
             $faceNotDetected = str_contains($recognitionMessage, 'tidak terdeteksi')
-                || str_contains($recognitionMessage, 'terlalu jauh');
+                || str_contains($recognitionMessage, 'terlalu jauh')
+                || str_contains($recognitionMessage, 'kedipan');
             $multipleFaces = str_contains($recognitionMessage, 'lebih dari satu wajah');
             $registrationDataError = str_contains($recognitionMessage, 'wajah pengguna belum terdaftar')
                 || str_contains($recognitionMessage, 'embedding')
@@ -294,47 +443,16 @@ class AttendanceController extends Controller
             ]);
         }
 
-        $now = Carbon::now();
-        $settings = SettingController::getSettings();
-
-        // Determine closest attendance session ('masuk', 'istirahat', 'pulang')
-        $timeMasuk = Carbon::today()->setTimeFromTimeString($settings['jam_masuk']);
-        $timeIstirahat = Carbon::today()->setTimeFromTimeString($settings['jam_istirahat']);
-        $timePulang = Carbon::today()->setTimeFromTimeString($settings['jam_pulang']);
-
-        $diffMasuk = abs($now->diffInMinutes($timeMasuk));
-        $diffIstirahat = abs($now->diffInMinutes($timeIstirahat));
-        $diffPulang = abs($now->diffInMinutes($timePulang));
-
-        $sessionType = 'masuk';
-        if ($diffIstirahat < $diffMasuk && $diffIstirahat <= $diffPulang) {
-            $sessionType = 'istirahat';
-        } elseif ($diffPulang < $diffMasuk && $diffPulang < $diffIstirahat) {
-            $sessionType = 'pulang';
-        }
-
         if ($matched) {
-            $scheduledTime = match ($sessionType) {
-                'masuk' => $timeMasuk,
-                'istirahat' => $timeIstirahat,
-                default => $timePulang,
-            };
-            $lateLimit = (clone $scheduledTime)->addMinutes((int) $settings['toleransi_terlambat']);
-            $status = $now->greaterThan($lateLimit) ? 'terlambat' : 'hadir';
-
-            if ($sessionType === 'masuk') {
-                $sessionLabel = "PRESENSI MASUK";
-            } elseif ($sessionType === 'istirahat') {
-                $sessionLabel = "PRESENSI ISTIRAHAT";
-            } else {
-                $sessionLabel = "PRESENSI PULANG";
-            }
+            $sessionType = $attendanceSession['type'];
+            $sessionLabel = $attendanceSession['label'];
+            $status = $attendanceSession['status'];
 
             $attendance = Attendance::create([
                 'user_id' => $user->id,
                 'rfid_uid' => $verification->rfid_uid,
-                'date' => $now->toDateString(),
-                'time' => $now->toTimeString(),
+                'date' => $attendanceAt->toDateString(),
+                'time' => $attendanceAt->toTimeString(),
                 'type' => $sessionType,
                 'rfid_verified' => true,
                 'face_verified' => true,
@@ -361,12 +479,51 @@ class AttendanceController extends Controller
                         ? '/storage/' . ltrim($user->profile_photo, '/')
                         : null,
                 ],
-                'time' => $now->format('H:i:s'),
-                'date' => $now->isoFormat('D MMMM Y'),
+                'time' => $attendanceAt->format('H:i:s'),
+                'date' => $attendanceAt->isoFormat('D MMMM Y'),
                 'message' => $status === 'hadir' ? "✓ {$sessionLabel} BERHASIL" : "✓ {$sessionLabel} TERLAMBAT",
             ]);
         }
 
+    }
+
+    /** Resolve the nearest configured attendance session and its cutoff. */
+    private function resolveAttendanceSession(Carbon $attendanceAt, array $settings): array
+    {
+        $definitions = [
+            'masuk' => ['name' => 'Masuk Pagi', 'label' => 'ABSENSI MASUK PAGI', 'setting' => 'jam_masuk', 'default' => '07:30'],
+            'istirahat' => ['name' => 'Istirahat', 'label' => 'ABSENSI ISTIRAHAT', 'setting' => 'jam_istirahat', 'default' => '12:00'],
+            'pulang' => ['name' => 'Pulang', 'label' => 'ABSENSI PULANG', 'setting' => 'jam_pulang', 'default' => '16:00'],
+        ];
+
+        $nearest = null;
+        $nearestDistance = null;
+
+        foreach ($definitions as $type => $definition) {
+            $scheduledAt = $attendanceAt->copy()
+                ->startOfDay()
+                ->setTimeFromTimeString($settings[$definition['setting']] ?? $definition['default']);
+            $distance = abs($attendanceAt->getTimestamp() - $scheduledAt->getTimestamp());
+
+            if ($nearestDistance === null || $distance < $nearestDistance) {
+                $nearest = $definition + ['type' => $type, 'scheduled_at' => $scheduledAt];
+                $nearestDistance = $distance;
+            }
+        }
+
+        $tolerance = (int) ($settings['toleransi_terlambat'] ?? 30);
+        $closesAt = $nearest['scheduled_at']->copy()->addMinutes($tolerance);
+
+        return [
+            'type' => $nearest['type'],
+            'name' => $nearest['name'],
+            'label' => $nearest['label'],
+            'scheduled_at' => $nearest['scheduled_at'],
+            'closes_at' => $closesAt,
+            'tolerance' => $tolerance,
+            'closed' => $attendanceAt->greaterThan($closesAt),
+            'status' => $attendanceAt->greaterThan($nearest['scheduled_at']) ? 'terlambat' : 'hadir',
+        ];
     }
 
     /**

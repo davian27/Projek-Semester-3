@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Controllers\SettingController;
 use App\Models\User;
 use App\Models\Device;
 use App\Models\VerificationToken;
@@ -44,9 +45,11 @@ class ESP32Controller extends Controller
             ->where('used', false)
             ->update(['used' => true]);
 
-        // Generate temporary verification token (expires in 3 minutes)
+        // Test tokens stay open longer so an admin can repeat several checks.
+        $isTest = (bool) (SettingController::getSettings()['face_test_mode'] ?? false);
+        $tokenLifetimeMinutes = $isTest ? 30 : 3;
         $tokenString = Str::random(32);
-        $expiresAt = Carbon::now()->addMinutes(3);
+        $expiresAt = Carbon::now()->addMinutes($tokenLifetimeMinutes);
 
         $verificationToken = VerificationToken::create([
             'token' => $tokenString,
@@ -55,7 +58,20 @@ class ESP32Controller extends Controller
             'device_code' => $deviceCode,
             'expires_at' => $expiresAt,
             'used' => false,
+            'is_test' => $isTest,
         ]);
+
+        // Base the expiry on the timestamp actually persisted by the database.
+        // This guards against a stored token expiring immediately when the
+        // application and database timestamp handling differ.
+        $createdAt = $verificationToken->created_at ?? now();
+        $minimumExpiresAt = $createdAt->copy()->addMinutes($tokenLifetimeMinutes);
+        if (!$verificationToken->expires_at || $verificationToken->expires_at->lessThan($minimumExpiresAt)) {
+            $verificationToken->forceFill([
+                'expires_at' => $minimumExpiresAt,
+            ])->save();
+        }
+        $expiresAt = $verificationToken->fresh()->expires_at;
 
         if (!$user) {
             return response()->json([

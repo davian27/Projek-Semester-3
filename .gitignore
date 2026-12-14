@@ -20,6 +20,7 @@ yarn-error.log
 # Local Android/Gradle configuration and signing material
 android-attendance/local.properties
 android-attendance/.gradle/
+android-attendance/.gradle-user-home/
 android-attendance/**/build/
 android-attendance/**/*.jks
 android-attendance/**/*.keystore

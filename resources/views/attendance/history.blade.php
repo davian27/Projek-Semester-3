@@ -59,6 +59,7 @@
                         <th>RFID Card</th>
                         <th>Verifikasi Wajah</th>
                         <th>Waktu Presensi</th>
+                        <th>Sesi Absensi</th>
                         <th class="pe-4 text-center">Status</th>
                     </tr>
                 </thead>
@@ -89,6 +90,7 @@
                                 <div class="fw-semibold text-dark">{{ $item->time }}</div>
                                 <small class="text-muted">{{ \Carbon\Carbon::parse($item->date)->isoFormat('D MMM Y') }}</small>
                             </td>
+                            <td><span class="badge bg-primary-subtle text-primary">{{ match($item->type) { 'masuk' => 'Masuk Pagi', 'istirahat' => 'Istirahat', 'pulang' => 'Pulang', default => ucfirst($item->type ?? 'masuk') } }}</span></td>
                             <td class="pe-4 text-center">
                                 @if($item->status === 'hadir')
                                     <span class="badge bg-success px-3 py-2">Hadir</span>
@@ -101,7 +103,7 @@
                         </tr>
                     @empty
                         <tr>
-                            <td colspan="7" class="text-center py-4 text-muted">Data riwayat absensi tidak ditemukan.</td>
+                            <td colspan="8" class="text-center py-4 text-muted">Data riwayat absensi tidak ditemukan.</td>
                         </tr>
                     @endforelse
                 </tbody>

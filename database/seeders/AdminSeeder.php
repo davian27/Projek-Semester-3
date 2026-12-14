@@ -15,7 +15,7 @@ class AdminSeeder extends Seeder
             [
                 'name' => 'Administrator SIFARA',
                 'email' => 'admin@sifara.com',
-                'password' => Hash::make('admin123'),
+                'password' => Hash::make('password'),
                 'role' => 'admin',
                 'nis_nim' => 'ADM-001',
                 'kelas' => 'Sistem Admin',

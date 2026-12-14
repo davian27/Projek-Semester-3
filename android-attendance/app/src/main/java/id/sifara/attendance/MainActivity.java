@@ -10,6 +10,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Base64;
+import android.util.Log;
 import android.view.View;
 import android.view.Gravity;
 import android.view.ViewGroup;
@@ -49,12 +50,15 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends AppCompatActivity {
+    private static final String TAG = "SifaraAttendance";
     private static final String PREFS = "sifara_mobile";
     private static final String SERVER_URL_KEY = "server_url";
     private static final String STATION_ID_KEY = "station_id";
@@ -82,6 +86,7 @@ public class MainActivity extends AppCompatActivity {
     private TextView resultNameView;
     private TextView resultClassView;
     private TextView resultNisView;
+    private TextView resultSessionView;
     private TextView resultStatusView;
     private TextView resultDateTimeView;
     private LinearLayout announcementsList;
@@ -122,7 +127,9 @@ public class MainActivity extends AppCompatActivity {
     private Screen currentScreen = Screen.WAITING;
     private boolean serverConnected;
     private boolean pollInProgress;
+    private boolean sessionCleanupInProgress;
     private boolean configExpanded;
+    private boolean activeTestMode;
     private Animation rfidPulseAnimation;
 
     private final Runnable pollRunnable = this::pollForRfidSession;
@@ -156,9 +163,11 @@ public class MainActivity extends AppCompatActivity {
         cameraPermissionRequest = registerForActivityResult(
                 new ActivityResultContracts.RequestPermission(), granted -> {
                     if (granted) {
+                        Log.i(TAG, "Izin kamera diberikan");
                         initializeCamera();
                         if (activeToken != null) showCameraForSession();
                     } else {
+                        Log.w(TAG, "Izin kamera ditolak");
                         showFaceError("Izin kamera diperlukan untuk verifikasi wajah.", 0, false);
                     }
                 });
@@ -182,7 +191,7 @@ public class MainActivity extends AppCompatActivity {
             loadSchoolSettings();
             mainHandler.postDelayed(settingsRefreshRunnable, 5 * 60 * 1000L);
             showScreen(Screen.WAITING);
-            mainHandler.post(pollRunnable);
+            closePreviousSessionsThenPoll();
         }
     }
 
@@ -206,6 +215,7 @@ public class MainActivity extends AppCompatActivity {
         resultNameView = findViewById(R.id.resultName);
         resultClassView = findViewById(R.id.resultClass);
         resultNisView = findViewById(R.id.resultNis);
+        resultSessionView = findViewById(R.id.resultSession);
         resultStatusView = findViewById(R.id.resultStatus);
         resultDateTimeView = findViewById(R.id.resultDateTime);
         announcementsList = findViewById(R.id.announcementsList);
@@ -251,7 +261,10 @@ public class MainActivity extends AppCompatActivity {
         findViewById(R.id.faceErrorCancelButton).setOnClickListener(view -> cancelCurrentSession());
         findViewById(R.id.serverRetryButton).setOnClickListener(view -> retryServerConnection());
         findViewById(R.id.serverExitButton).setOnClickListener(view -> finish());
-        findViewById(R.id.successBackButton).setOnClickListener(view -> resetAfterResult());
+        findViewById(R.id.successBackButton).setOnClickListener(view -> {
+            if (activeTestMode) showCameraForSession();
+            else resetAfterResult();
+        });
     }
 
     private void centerTabletContent() {
@@ -288,7 +301,7 @@ public class MainActivity extends AppCompatActivity {
         loadSchoolSettings();
         mainHandler.removeCallbacks(settingsRefreshRunnable);
         mainHandler.postDelayed(settingsRefreshRunnable, 5 * 60 * 1000L);
-        mainHandler.post(pollRunnable);
+        closePreviousSessionsThenPoll();
     }
 
     private String getServerUrl() {
@@ -298,11 +311,43 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private String getActiveSessionUrl(String baseUrl) {
-        return baseUrl + "/api/attendance/active-session?station_id=" + stationId;
+        return baseUrl + "/api/attendance/active-session?station_id=" + stationId + "&client=android";
+    }
+
+    private void closePreviousSessionsThenPoll() {
+        if (sessionCleanupInProgress) return;
+        String baseUrl = getServerUrl();
+        if (baseUrl == null) return;
+
+        sessionCleanupInProgress = true;
+        setWaitingMessage("Menutup sesi verifikasi sebelumnya...");
+        worker.execute(() -> {
+            JSONObject payload = new JSONObject();
+            try {
+                payload.put("station_id", stationId);
+            } catch (Exception exception) {
+                Log.e(TAG, "Gagal menyiapkan permintaan penutupan sesi", exception);
+            }
+            JSONObject response = request(baseUrl + "/api/attendance/close-station-sessions", "POST", payload);
+            runOnUiThread(() -> {
+                sessionCleanupInProgress = false;
+                int status = response == null ? -1 : response.optInt("http_status", -1);
+                if (response != null && status >= 200 && status < 300
+                        && response.optBoolean("success", false)) {
+                    Log.i(TAG, "Sesi lama ditutup: " + response.optInt("closed_sessions", 0));
+                    ignoredToken = null;
+                    mainHandler.removeCallbacks(pollRunnable);
+                    mainHandler.post(pollRunnable);
+                } else {
+                    Log.w(TAG, "Belum dapat menutup sesi lama; akan mencoba kembali. http=" + status);
+                    mainHandler.postDelayed(this::closePreviousSessionsThenPoll, 3000);
+                }
+            });
+        });
     }
 
     private void pollForRfidSession() {
-        if (isFinishing() || activeToken != null || pollInProgress) return;
+        if (isFinishing() || activeToken != null || pollInProgress || sessionCleanupInProgress) return;
         String baseUrl = getServerUrl();
         if (baseUrl == null) return;
 
@@ -312,13 +357,41 @@ public class MainActivity extends AppCompatActivity {
             runOnUiThread(() -> {
                 pollInProgress = false;
                 if (response == null) {
+                    Log.e(TAG, "Polling sesi RFID gagal: tidak mendapat respons JSON dari server");
                     setServerConnection(false, "Tidak Terhubung ke Server");
                     showScreen(Screen.SERVER_ERROR);
                     mainHandler.postDelayed(pollRunnable, 5000);
                     return;
                 }
 
+                Log.i(TAG, "Polling sesi RFID: http=" + response.optInt("http_status", -1)
+                        + ", active=" + response.optBoolean("active", false)
+                        + ", registered=" + response.optBoolean("registered", false)
+                        + ", face_registered=" + response.optBoolean("face_registered", false)
+                        + ", face_unregistered=" + response.optBoolean("face_unregistered", false)
+                        + ", attendance_closed=" + response.optBoolean("attendance_closed", false)
+                        + ", already_recorded=" + response.optBoolean("already_recorded", false)
+                        + ", unregistered_scan=" + response.optBoolean("unregistered_scan", false)
+                        + ", claimed_elsewhere=" + response.optBoolean("claimed_elsewhere", false)
+                        + ", station_busy=" + response.optBoolean("station_busy", false));
+
                 setServerConnection(true, "Terhubung ke Server");
+                if (response.optBoolean("attendance_closed", false)) {
+                    showFailure("Absensi Ditutup",
+                            response.optString("message", "Waktu absensi sesi ini sudah berakhir."),
+                            0, false, false);
+                    mainHandler.postDelayed(resetResultRunnable, 4000);
+                    return;
+                }
+
+                if (response.optBoolean("already_recorded", false)) {
+                    showFailure("Absensi Sudah Tercatat",
+                            response.optString("message", "Absensi untuk sesi ini sudah tercatat."),
+                            0, false, false);
+                    mainHandler.postDelayed(resetResultRunnable, 4000);
+                    return;
+                }
+
                 if (response.optBoolean("unregistered_scan", false)) {
                     showFailure("Kartu RFID Tidak Terdaftar",
                             "Kartu ini belum terhubung dengan data pengguna.", 0, false, false);
@@ -342,6 +415,7 @@ public class MainActivity extends AppCompatActivity {
                         return;
                     }
                     activeToken = receivedToken;
+                    activeTestMode = response.optBoolean("test_mode", false);
                     activeStudentName = response.optString("name", "Pengguna");
                     activeStudentNis = response.optString("nis_nim", "");
                     activeStudentClass = response.optString("kelas", "");
@@ -372,20 +446,27 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void initializeCamera() {
+        Log.i(TAG, "Memulai inisialisasi CameraX");
         ListenableFuture<ProcessCameraProvider> providerFuture = ProcessCameraProvider.getInstance(this);
         providerFuture.addListener(() -> {
             try {
                 cameraProvider = providerFuture.get();
+                Log.i(TAG, "CameraX siap");
                 if (activeToken != null) showCameraForSession();
             } catch (Exception exception) {
+                Log.e(TAG, "CameraX gagal diinisialisasi", exception);
                 showFaceError("Kamera tidak dapat dibuka. Periksa izin kamera lalu coba lagi.", 0, false);
             }
         }, ContextCompat.getMainExecutor(this));
     }
 
     private void showCameraForSession() {
-        if (activeToken == null) return;
+        if (activeToken == null) {
+            Log.w(TAG, "Permintaan membuka kamera diabaikan: token sesi kosong");
+            return;
+        }
         if (cameraProvider == null) {
+            Log.i(TAG, "Menunggu CameraX siap sebelum membuka preview");
             setWaitingMessage("Menyiapkan kamera...");
             return;
         }
@@ -402,7 +483,9 @@ public class MainActivity extends AppCompatActivity {
             cameraContainer.setVisibility(View.VISIBLE);
             captureButton.setEnabled(true);
             showScreen(Screen.CAMERA);
+            Log.i(TAG, "Preview kamera depan ditampilkan");
         } catch (Exception exception) {
+            Log.e(TAG, "Gagal mengaktifkan kamera depan", exception);
             showFaceError("Kamera depan gagal diaktifkan. Silakan coba lagi.", 0, false);
         }
     }
@@ -418,37 +501,52 @@ public class MainActivity extends AppCompatActivity {
         captureButton.setEnabled(false);
         showScreen(Screen.PROCESSING);
 
-        File output = new File(getCacheDir(), "attendance-face.jpg");
+        captureFaceFrameSequence(new ArrayList<>(), 0);
+    }
+
+    private void captureFaceFrameSequence(List<File> frames, int frameIndex) {
+        if (imageCapture == null || frameIndex >= 8) {
+            worker.execute(() -> submitFaceImages(frames));
+            return;
+        }
+
+        File output = new File(getCacheDir(), "attendance-face-" + UUID.randomUUID() + ".jpg");
         ImageCapture.OutputFileOptions options = new ImageCapture.OutputFileOptions.Builder(output).build();
         imageCapture.takePicture(options, ContextCompat.getMainExecutor(this), new ImageCapture.OnImageSavedCallback() {
             @Override
             public void onImageSaved(@NonNull ImageCapture.OutputFileResults outputFileResults) {
-                worker.execute(() -> submitFaceImage(output));
+                frames.add(output);
+                if (frameIndex == 7) {
+                    worker.execute(() -> submitFaceImages(frames));
+                } else {
+                    mainHandler.postDelayed(() -> captureFaceFrameSequence(frames, frameIndex + 1), 160);
+                }
             }
 
             @Override
             public void onError(@NonNull ImageCaptureException exception) {
+                for (File frame : frames) frame.delete();
                 showFaceError("Foto tidak dapat diambil. Posisikan wajah kembali dan coba lagi.", 0, true);
             }
         });
     }
 
-    private void submitFaceImage(File photoFile) {
+    private void submitFaceImages(List<File> photoFiles) {
         try {
-            String encodedImage = encodeUprightJpeg(photoFile);
             JSONObject payload = new JSONObject();
             payload.put("token", activeToken);
             payload.put("station_id", stationId);
-            payload.put("image", encodedImage);
+            JSONArray images = new JSONArray();
+            for (File photoFile : photoFiles) images.put(encodeUprightJpeg(photoFile));
+            payload.put("images", images);
 
             JSONObject response = request(getServerUrl() + "/api/attendance/verify-face", "POST", payload);
             runOnUiThread(() -> handleVerificationResponse(response));
         } catch (Exception exception) {
             runOnUiThread(() -> showFaceError("Foto gagal diproses. Silakan coba lagi.", 0, true));
         } finally {
-            // The captured image is temporary and is not retained in the gallery.
-            //noinspection ResultOfMethodCallIgnored
-            photoFile.delete();
+            // Captured images are temporary and are not retained in the gallery.
+            for (File photoFile : photoFiles) photoFile.delete();
         }
     }
 
@@ -467,7 +565,18 @@ public class MainActivity extends AppCompatActivity {
         }
 
         ByteArrayOutputStream output = new ByteArrayOutputStream();
-        upright.compress(Bitmap.CompressFormat.JPEG, 85, output);
+        int maxDimension = 640;
+        if (Math.max(upright.getWidth(), upright.getHeight()) > maxDimension) {
+            float scale = maxDimension / (float) Math.max(upright.getWidth(), upright.getHeight());
+            Bitmap resized = Bitmap.createScaledBitmap(
+                    upright,
+                    Math.max(1, Math.round(upright.getWidth() * scale)),
+                    Math.max(1, Math.round(upright.getHeight() * scale)),
+                    true);
+            if (resized != upright) upright.recycle();
+            upright = resized;
+        }
+        upright.compress(Bitmap.CompressFormat.JPEG, 55, output);
         upright.recycle();
         return Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP);
     }
@@ -478,7 +587,7 @@ public class MainActivity extends AppCompatActivity {
             connection = (HttpURLConnection) new URL(url).openConnection();
             connection.setRequestMethod(method);
             connection.setConnectTimeout(5000);
-            connection.setReadTimeout(15000);
+            connection.setReadTimeout(45000);
             connection.setRequestProperty("Accept", "application/json");
             if (payload != null) {
                 connection.setDoOutput(true);
@@ -499,6 +608,7 @@ public class MainActivity extends AppCompatActivity {
             response.put("http_status", status);
             return response;
         } catch (Exception exception) {
+            Log.e(TAG, "Request " + method + " gagal (" + exception.getClass().getSimpleName() + ")", exception);
             return null;
         } finally {
             if (connection != null) connection.disconnect();
@@ -513,6 +623,24 @@ public class MainActivity extends AppCompatActivity {
         }
         setServerConnection(true, "Terhubung ke Server");
 
+        if (response.optBoolean("attendance_closed", false)) {
+            showFailure("Absensi Ditutup",
+                    response.optString("message", "Waktu absensi sesi ini sudah berakhir."),
+                    0, false, false);
+            mainHandler.removeCallbacks(resetResultRunnable);
+            mainHandler.postDelayed(() -> finishCurrentSession(100), 4000);
+            return;
+        }
+
+        if (response.optBoolean("already_recorded", false)) {
+            showFailure("Absensi Sudah Tercatat",
+                    response.optString("message", "Absensi untuk sesi ini sudah tercatat."),
+                    0, false, false);
+            mainHandler.removeCallbacks(resetResultRunnable);
+            mainHandler.postDelayed(() -> finishCurrentSession(100), 4000);
+            return;
+        }
+
         if (response.optBoolean("success", false) && response.optBoolean("matched", false)) {
             JSONObject user = response.optJSONObject("user");
             resultNameView.setText(user == null ? activeStudentName : user.optString("name", activeStudentName));
@@ -521,9 +649,12 @@ public class MainActivity extends AppCompatActivity {
             resultClassView.setText(userClass == null || userClass.trim().isEmpty() ? "Kelas tidak tersedia" : userClass);
             resultNisView.setText(nis == null || nis.trim().isEmpty() ? "" : "NIS: " + nis);
 
+            boolean testMode = response.optBoolean("test_mode", activeTestMode);
+            activeTestMode = testMode;
             String attendanceStatus = response.optString("status", "hadir");
-            resultStatusView.setText("terlambat".equalsIgnoreCase(attendanceStatus) ? "Terlambat" : "Hadir");
-            resultStatusView.setBackgroundResource("terlambat".equalsIgnoreCase(attendanceStatus)
+            resultSessionView.setText(testMode ? "MODE UJI · TIDAK DICATAT" : response.optString("session_label", "ABSENSI"));
+            resultStatusView.setText(testMode ? "Wajah Cocok" : ("terlambat".equalsIgnoreCase(attendanceStatus) ? "Terlambat" : "Hadir"));
+            resultStatusView.setBackgroundResource(!testMode && "terlambat".equalsIgnoreCase(attendanceStatus)
                     ? R.drawable.bg_late_badge : R.drawable.bg_present_badge);
             String date = response.optString("date", new SimpleDateFormat("d MMMM yyyy", new Locale("id", "ID")).format(new Date()));
             String time = response.optString("time", new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date()));
@@ -534,11 +665,13 @@ public class MainActivity extends AppCompatActivity {
             }
 
             showScreen(Screen.SUCCESS);
+            Button successButton = findViewById(R.id.successBackButton);
+            successButton.setText(testMode ? "Tes Lagi" : "Kembali");
             findViewById(R.id.successIcon).setScaleX(0.7f);
             findViewById(R.id.successIcon).setScaleY(0.7f);
             findViewById(R.id.successIcon).animate().scaleX(1f).scaleY(1f).setDuration(280).start();
             mainHandler.removeCallbacks(resetResultRunnable);
-            mainHandler.postDelayed(resetResultRunnable, 5000);
+            if (!testMode) mainHandler.postDelayed(resetResultRunnable, 5000);
             return;
         }
 
@@ -552,16 +685,32 @@ public class MainActivity extends AppCompatActivity {
         String loweredMessage = message.toLowerCase(Locale.ROOT);
         boolean multipleFaces = loweredMessage.contains("lebih dari satu wajah")
                 || loweredMessage.contains("satu orang");
-        boolean faceNotDetected = loweredMessage.contains("tidak terdeteksi")
+        boolean blinkNotDetected = loweredMessage.contains("kedipan");
+        boolean faceNotDetected = loweredMessage.contains("wajah tidak terdeteksi")
                 || loweredMessage.contains("terlalu jauh")
                 || loweredMessage.contains("wajah belum ditemukan");
 
-        if (retryable && (faceNotDetected || multipleFaces)) {
+        if (retryable && (faceNotDetected || blinkNotDetected || multipleFaces)) {
             showFaceError(message, attempts, true);
             return;
         }
 
-        showFailure("Verifikasi Tidak Cocok", message, attempts, retryable && !attemptsExhausted, true);
+        boolean testMode = response.optBoolean("test_mode", activeTestMode);
+        activeTestMode = testMode;
+        boolean identityMismatch = loweredMessage.contains("wajah tidak cocok")
+                || loweredMessage.contains("wajah tidak sesuai");
+        String failureTitle = attemptsExhausted
+                ? "Verifikasi Gagal"
+                : (identityMismatch ? "Wajah Tidak Cocok" : "Verifikasi Tidak Berhasil");
+        if (identityMismatch) {
+            message = "Wajah yang tertangkap tidak cocok dengan data pengguna pada kartu RFID. Pastikan Anda menggunakan kartu milik sendiri.";
+        }
+        showFailure(failureTitle, message, attempts, retryable && !attemptsExhausted, true);
+        if (testMode && response.optBoolean("retryable", false)) {
+            showFailure(identityMismatch ? "Wajah Tidak Cocok" : "Mode Uji Wajah", message, 0, true, false);
+            retryButton.setText("Tes Lagi");
+            return;
+        }
         if (attemptsExhausted || !retryable) {
             retryButton.setVisibility(View.GONE);
             findViewById(R.id.cancelButton).setVisibility(View.GONE);
@@ -580,15 +729,28 @@ public class MainActivity extends AppCompatActivity {
             attemptCountView.setVisibility(View.GONE);
         }
         retryButton.setVisibility(canRetry ? View.VISIBLE : View.GONE);
+        retryButton.setText("Coba Lagi");
         findViewById(R.id.cancelButton).setVisibility(canRetry ? View.VISIBLE : View.GONE);
         showScreen(Screen.FAILURE);
     }
 
     private void showFaceError(String message, int attempts, boolean canRetry) {
-        boolean multipleFaces = message.toLowerCase(Locale.ROOT).contains("lebih dari satu wajah")
-                || message.toLowerCase(Locale.ROOT).contains("satu orang");
-        faceErrorTitleView.setText(multipleFaces ? "Terdeteksi Lebih dari Satu Wajah" : "Wajah Tidak Terdeteksi");
-        faceErrorMessageView.setText(message);
+        String loweredMessage = message.toLowerCase(Locale.ROOT);
+        boolean multipleFaces = loweredMessage.contains("lebih dari satu wajah")
+                || loweredMessage.contains("satu orang");
+        boolean blinkNotDetected = loweredMessage.contains("kedipan");
+        boolean faceNotDetected = loweredMessage.contains("wajah tidak terdeteksi")
+                || loweredMessage.contains("terlalu jauh")
+                || loweredMessage.contains("wajah belum ditemukan");
+
+        String title = multipleFaces
+                ? "Terdeteksi Lebih dari Satu Wajah"
+                : (blinkNotDetected ? "Kedipan Tidak Terdeteksi" : "Wajah Tidak Terdeteksi");
+        String detail = blinkNotDetected
+                ? "Kedipan belum terdeteksi. Hadap langsung ke kamera dan kedipkan mata sekali. Jangan gunakan foto atau gambar diam."
+                : (faceNotDetected ? "Wajah belum tertangkap dengan jelas. Hadap kamera, dekatkan wajah, dan pastikan pencahayaan cukup." : message);
+        faceErrorTitleView.setText(title);
+        faceErrorMessageView.setText(detail);
         if (attempts > 0) {
             faceErrorAttemptsView.setText("Percobaan ke-" + attempts + " dari " + MAX_ATTEMPTS);
             faceErrorAttemptsView.setVisibility(View.VISIBLE);
@@ -613,7 +775,7 @@ public class MainActivity extends AppCompatActivity {
         boolean showBack = screen == Screen.CAMERA || screen == Screen.FAILURE || screen == Screen.FACE_ERROR;
         toolbarBackView.setVisibility(showBack ? View.VISIBLE : View.GONE);
         pageTitle.setText(screen == Screen.CAMERA || screen == Screen.FACE_ERROR
-                ? "Verifikasi Wajah" : (screen == Screen.SUCCESS || screen == Screen.FAILURE
+                ? (activeTestMode ? "Uji Wajah" : "Verifikasi Wajah") : (screen == Screen.SUCCESS || screen == Screen.FAILURE
                 ? "Hasil Absensi" : "Absensi"));
 
         if (screen == Screen.WAITING) startRfidPulse(); else stopRfidPulse();
@@ -686,16 +848,18 @@ public class MainActivity extends AppCompatActivity {
     private void cancelCurrentSession() {
         if (activeToken != null) ignoredToken = activeToken;
         activeToken = null;
+        activeTestMode = false;
         mainHandler.removeCallbacks(resetResultRunnable);
         hideCamera();
         setWaitingMessage("Tempelkan kartu RFID untuk memulai sesi baru.");
         showScreen(Screen.WAITING);
         mainHandler.removeCallbacks(pollRunnable);
-        mainHandler.post(pollRunnable);
+        closePreviousSessionsThenPoll();
     }
 
     private void finishCurrentSession(long waitMillis) {
         activeToken = null;
+        activeTestMode = false;
         ignoredToken = null;
         hideCamera();
         mainHandler.removeCallbacks(resetResultRunnable);
@@ -705,6 +869,7 @@ public class MainActivity extends AppCompatActivity {
     private void resetAfterResult() {
         mainHandler.removeCallbacks(resetResultRunnable);
         activeToken = null;
+        activeTestMode = false;
         ignoredToken = null;
         hideCamera();
         if (getServerUrl() == null) {

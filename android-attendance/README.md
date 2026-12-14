@@ -31,6 +31,12 @@ Endpoint `active-session` memerlukan query `station_id` berbentuk UUID. Aplikasi
 
 Kedua endpoint memakai logika token dan verifikasi absensi yang sama dengan kiosk web. Batas tiga percobaan wajah tetap diperiksa oleh Laravel.
 
+## Mode uji pengenalan wajah
+
+Admin dapat mengaktifkan **Uji pengenalan wajah melalui Android** di menu **Perangkat Scanner RFID** pada web. Setelah mode aktif, tempelkan kartu RFID yang wajahnya sudah terdaftar. Aplikasi Android akan menampilkan kamera seperti biasa, tetapi tombol hasil menyediakan **Tes Lagi** dan tidak ada catatan presensi yang dibuat. Satu token uji berlaku 30 menit; token presensi biasa tetap berlaku tiga menit dan tidak terpengaruh.
+
+Matikan mode uji dari web untuk menghentikan pengujian. Sesi uji yang sudah dibuat tidak akan dialihkan menjadi presensi. Aplikasi Android perlu dibuild dan dipasang ulang setelah mengubah kode Android untuk mendukung tombol tes berulang.
+
 Setelah menambahkan dukungan klaim perangkat, jalankan migrasi Laravel:
 
 ```powershell

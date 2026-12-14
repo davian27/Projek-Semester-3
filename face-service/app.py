@@ -45,20 +45,20 @@ def register():
 @app.route('/verify', methods=['POST'])
 def verify():
     data = request.get_json(silent=True)
-    if not data or 'user_id' not in data or 'image' not in data:
+    if not data or 'user_id' not in data or 'images' not in data:
         return jsonify({
             "success": False,
             "match": False,
             "distance": None,
             "confidence": 0.0,
-            "message": "Payload request tidak valid. Diperlukan user_id dan image."
+            "message": "Payload request tidak valid. Diperlukan user_id dan images."
         }), 400
 
     user_id = data['user_id']
-    image = data['image']
+    images = data['images']
 
     try:
-        result = face_service.verify_user(user_id, image)
+        result = face_service.verify_user(user_id, images)
     except (ValueError, TypeError) as e:
         return jsonify({
             "success": False,

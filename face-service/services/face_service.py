@@ -17,8 +17,10 @@ except ImportError as exc:
     ) from exc
 
 class PythonFaceService:
-    # confidence = 1 - distance, so a 60% minimum corresponds to distance <= 0.40.
+    # This is a distance cutoff, not a calibrated probability.
     MATCH_THRESHOLD = 0.4
+    MIN_LIVENESS_FRAMES = 6
+    IDENTITY_FRAMES_TO_ENCODE = 2
 
     def __init__(self, base_dir):
         self.base_dir = base_dir
@@ -92,6 +94,52 @@ class PythonFaceService:
             return None, "Wajah terdeteksi tetapi tidak dapat diproses. Atur pencahayaan dan coba lagi."
         return encodings[0], None
 
+    def _extract_face_observation(self, cv2_img):
+        """Return the resized RGB frame, face location, and eye ratio without encoding."""
+        if cv2_img is None or not isinstance(cv2_img, np.ndarray) or cv2_img.size == 0:
+            return None, None, None, "Foto tidak dapat dibaca. Ambil ulang foto wajah."
+
+        height, width = cv2_img.shape[:2]
+        longest_side = max(height, width)
+        if longest_side > 640:
+            scale = 640 / float(longest_side)
+            cv2_img = cv2.resize(
+                cv2_img,
+                (max(1, int(round(width * scale))), max(1, int(round(height * scale)))),
+                interpolation=cv2.INTER_AREA,
+            )
+
+        rgb_img = cv2.cvtColor(cv2_img, cv2.COLOR_BGR2RGB)
+        locations = face_recognition.face_locations(rgb_img, model='hog')
+        if not locations:
+            return None, None, None, "Wajah tidak terdeteksi"
+        if len(locations) != 1:
+            return None, None, None, "Terdeteksi lebih dari satu wajah"
+
+        top, right, bottom, left = locations[0]
+        if min(right - left, bottom - top) < 90:
+            return None, None, None, "Wajah terlalu jauh dari kamera. Dekatkan wajah dan coba lagi."
+
+        landmarks = face_recognition.face_landmarks(rgb_img, face_locations=locations)
+        if not landmarks:
+            return None, None, None, "Wajah tidak dapat diproses. Atur pencahayaan dan coba lagi."
+
+        left_eye = landmarks[0].get('left_eye', [])
+        right_eye = landmarks[0].get('right_eye', [])
+        if len(left_eye) < 6 or len(right_eye) < 6:
+            return None, None, None, "Mata tidak terlihat jelas. Hadap kamera dan coba lagi."
+
+        def eye_aspect_ratio(points):
+            points = np.asarray(points, dtype=np.float32)
+            horizontal = float(np.linalg.norm(points[0] - points[3]))
+            if horizontal <= 1e-6:
+                return 0.0
+            vertical = float(np.linalg.norm(points[1] - points[5]) + np.linalg.norm(points[2] - points[4]))
+            return vertical / (2.0 * horizontal)
+
+        eye_ratio = (eye_aspect_ratio(left_eye) + eye_aspect_ratio(right_eye)) / 2.0
+        return rgb_img, locations[0], eye_ratio, None
+
     def register_user(self, user_id, base64_images):
         """Add valid face samples to the user's stored face template gallery."""
         user_id = self._validated_user_id(user_id)
@@ -159,10 +207,20 @@ class PythonFaceService:
             "saved_samples": saved_samples,
         }
 
-    def verify_user(self, user_id, base64_image):
-        """Compare one captured face only with the selected user's saved embedding."""
+    def verify_user(self, user_id, base64_images):
+        """Require a blink across a short frame sequence, then verify identity."""
         user_id = self._validated_user_id(user_id)
         embedding_file = os.path.join(self.embeddings_dir, f"user_{user_id}.npy")
+
+        if not isinstance(base64_images, list) or not self.MIN_LIVENESS_FRAMES <= len(base64_images) <= 10:
+            return {
+                "success": False,
+                "match": False,
+                "liveness_passed": False,
+                "distance": None,
+                "confidence": 0.0,
+                "message": "Verifikasi memerlukan 6 sampai 10 frame kamera berurutan. Silakan ulangi tantangan kedipan.",
+            }
 
         try:
             # Fail quickly and clearly; verification never rebuilds embeddings
@@ -199,17 +257,80 @@ class PythonFaceService:
                     "message": "Format data embedding wajah tidak valid. Daftarkan ulang wajah pengguna.",
                 }
 
-            captured_cv2 = self.base64_to_cv2(base64_image)
-            captured_encoding, face_error = self._extract_single_face_encoding(captured_cv2)
-            if captured_encoding is None:
+            observations = []
+            for frame in base64_images:
+                captured_cv2 = self.base64_to_cv2(frame)
+                rgb_img, location, eye_ratio, face_error = self._extract_face_observation(captured_cv2)
+                if rgb_img is None:
+                    return {
+                        "success": False,
+                        "match": False,
+                        "liveness_passed": False,
+                        "user_id": user_id,
+                        "distance": None,
+                        "confidence": 0.0,
+                        "message": face_error,
+                    }
+                observations.append((rgb_img, location, eye_ratio))
+
+            eye_ratios = [observation[2] for observation in observations]
+            closed_indices = [index for index, ratio in enumerate(eye_ratios) if ratio <= 0.18]
+            blink_detected = any(
+                index > 0
+                and any(ratio >= 0.21 for ratio in eye_ratios[:index])
+                and any(ratio >= 0.21 for ratio in eye_ratios[index + 1:])
+                for index in closed_indices
+            )
+            if not blink_detected:
                 return {
                     "success": False,
                     "match": False,
+                    "liveness_passed": False,
                     "user_id": user_id,
                     "distance": None,
                     "confidence": 0.0,
-                    "message": face_error,
+                    "message": "Kedipan belum terdeteksi. Tatap kamera, kedipkan mata sekali, lalu coba lagi.",
                 }
+
+            open_observations = [observation for observation in observations if observation[2] >= 0.21]
+            if not open_observations:
+                return {
+                    "success": False,
+                    "match": False,
+                    "liveness_passed": False,
+                    "user_id": user_id,
+                    "distance": None,
+                    "confidence": 0.0,
+                    "message": "Mata tidak terlihat jelas. Hadap kamera dan coba lagi.",
+                }
+            # Identity descriptors are expensive. Liveness still checks every
+            # frame, while identity is averaged from only the clearest open-eye frames.
+            best_open_observations = sorted(
+                open_observations,
+                key=lambda observation: observation[2],
+                reverse=True,
+            )[:self.IDENTITY_FRAMES_TO_ENCODE]
+            open_encodings = []
+            for rgb_img, location, _eye_ratio in best_open_observations:
+                encodings = face_recognition.face_encodings(
+                    rgb_img,
+                    known_face_locations=[location],
+                )
+                if encodings:
+                    open_encodings.append(self._normalize(encodings[0]))
+
+            if not open_encodings:
+                return {
+                    "success": False,
+                    "match": False,
+                    "liveness_passed": True,
+                    "user_id": user_id,
+                    "distance": None,
+                    "confidence": 0.0,
+                    "message": "Wajah terdeteksi tetapi tidak dapat diproses. Atur pencahayaan dan coba lagi.",
+                }
+
+            captured_encoding = self._normalize(np.mean(open_encodings, axis=0))
 
             if stored_encoding.shape[0] != captured_encoding.shape[0]:
                 return {
@@ -229,6 +350,7 @@ class PythonFaceService:
             return {
                 "success": True,
                 "match": match,
+                "liveness_passed": True,
                 "user_id": user_id,
                 "distance": round(distance, 4),
                 "confidence": round(confidence, 4),

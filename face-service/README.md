@@ -1,6 +1,6 @@
 # SIFARA Face Service
 
-Layanan Flask ini membuat embedding wajah saat registrasi dan memverifikasi satu foto kamera terhadap embedding pengguna yang berasal dari kartu RFID.
+Layanan Flask ini membuat embedding wajah saat registrasi dan memverifikasi wajah pengguna yang berasal dari kartu RFID menggunakan beberapa frame kamera berurutan.
 
 ## Metode
 
@@ -10,9 +10,9 @@ Pustaka `face_recognition` membuat encoding wajah 128 dimensi. Saat registrasi, 
 embeddings/user_{user_id}.npy
 ```
 
-Saat absensi, layanan hanya membaca embedding pengguna yang diberikan Laravel. Tidak ada pencarian wajah ke seluruh pengguna.
+Saat absensi, layanan memeriksa urutan mata terbuka, tertutup, lalu terbuka pada semua frame kamera untuk mendeteksi kedipan. Setelah liveness dasar tersebut lolos, embedding identitas hanya dihitung untuk maksimal dua frame mata terbuka dengan rasio mata terbaik, lalu dirata-ratakan dan dibandingkan dengan embedding pengguna pada kartu RFID. Ini mengurangi ekstraksi embedding berulang tanpa mengurangi pemeriksaan liveness per frame. Tidak ada pencarian wajah ke seluruh pengguna.
 
-Confidence dihitung dari `1 - distance`. Ambang yang digunakan adalah 60%, setara dengan distance maksimal `0.40`.
+Ambang jarak yang digunakan adalah `0.40`. Nilai `1 - distance` hanya skor jarak terbalik, bukan probabilitas atau jaminan akurasi. Liveness kedipan membantu menolak foto diam, tetapi tidak tahan terhadap replay video atau serangan presentasi yang lebih canggih.
 
 ## Instalasi dan menjalankan
 
@@ -32,7 +32,7 @@ Service tersedia di `http://127.0.0.1:5000` dan hanya dapat diakses dari PC serv
 | --- | --- | --- | --- |
 | `GET` | `/health` | — | Mengecek status service. |
 | `POST` | `/register` | `user_id`, `images` | Membuat atau memperbarui embedding dari 1–3 foto. |
-| `POST` | `/verify` | `user_id`, `image` | Membandingkan foto dengan satu embedding pengguna. |
+| `POST` | `/verify` | `user_id`, `images` (6-10 frame) | Memeriksa kedipan, lalu membandingkan wajah dengan embedding pengguna. |
 | `POST` | `/reset` | `user_id` | Menghapus embedding dan foto referensi pengguna. |
 
 Foto harus berupa Base64. Layanan menerima gambar maksimal 1,5 MB dan membatasi resolusi agar penggunaan memori terkendali.

@@ -4,13 +4,28 @@ namespace App\Http\Controllers;
 
 use App\Models\Device;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Storage;
 
 class DeviceController extends Controller
 {
     public function index()
     {
         $devices = Device::orderBy('updated_at', 'desc')->get();
-        return view('devices.index', compact('devices'));
+        $faceTestMode = (bool) (SettingController::getSettings()['face_test_mode'] ?? false);
+        return view('devices.index', compact('devices', 'faceTestMode'));
+    }
+
+    public function toggleFaceTestMode(Request $request)
+    {
+        $validated = $request->validate(['face_test_mode' => ['required', 'boolean']]);
+        $settings = array_merge(SettingController::getSettings(), [
+            'face_test_mode' => (bool) $validated['face_test_mode'],
+        ]);
+        Storage::put('settings.json', json_encode($settings, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+
+        return redirect()->route('devices.index')->with('success', $settings['face_test_mode']
+            ? 'Mode uji pengenalan wajah aktif. Tap kartu RFID baru untuk memulai tes di aplikasi Android.'
+            : 'Mode uji pengenalan wajah dinonaktifkan.');
     }
 
     public function store(Request $request)

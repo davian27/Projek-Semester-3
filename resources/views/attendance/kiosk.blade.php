@@ -358,6 +358,9 @@
                         activeToken = data.token;
                         clearInterval(pollingInterval);
                         onRfidDetected(data);
+                    } else if (data.attendance_closed || data.already_recorded) {
+                        clearInterval(pollingInterval);
+                        showResultState(data);
                     } else if (data.unregistered_scan) {
                         clearInterval(pollingInterval);
                         showResultState({
@@ -384,7 +387,7 @@
             document.getElementById('user-display-info').textContent = `NIS: ${userData.nis_nim || '-'} | Kelas: ${userData.kelas || '-'}`;
             document.getElementById('verification-status-badge').innerHTML = `
                 <span class="badge bg-primary px-4 py-2 rounded-pill fs-6">
-                    <div class="spinner-border spinner-border-sm me-2"></div> Memverifikasi wajah...
+                    <div class="spinner-border spinner-border-sm me-2"></div> Tatap kamera dan kedipkan mata sekali...
                 </span>
             `;
 
@@ -404,18 +407,32 @@
             }
         }
 
-        // Capture frame from video stream and send to backend
+        // Capture a short sequence so the server can check for a real blink.
         async function captureAndVerifyFace(token) {
             const video = document.getElementById('kiosk-video');
             const canvas = document.getElementById('kiosk-canvas');
             const ctx = canvas.getContext('2d');
+            const images = [];
+            document.getElementById('verification-status-badge').innerHTML = `
+                <span class="badge bg-primary px-4 py-2 rounded-pill fs-6">
+                    Tatap kamera dan kedipkan mata sekali sekarang...
+                </span>
+            `;
+            await new Promise(resolve => setTimeout(resolve, 500));
+            canvas.width = 480;
+            canvas.height = 360;
 
-            ctx.save();
-            ctx.scale(-1, 1);
-            ctx.drawImage(video, -canvas.width, 0, canvas.width, canvas.height);
-            ctx.restore();
-
-            const base64Image = canvas.toDataURL('image/jpeg', 0.85);
+            for (let frame = 0; frame < 8; frame++) {
+                if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+                    await new Promise(resolve => setTimeout(resolve, 120));
+                }
+                ctx.save();
+                ctx.scale(-1, 1);
+                ctx.drawImage(video, -canvas.width, 0, canvas.width, canvas.height);
+                ctx.restore();
+                images.push(canvas.toDataURL('image/jpeg', 0.55));
+                if (frame < 7) await new Promise(resolve => setTimeout(resolve, 160));
+            }
 
             // Send to backend
             try {
@@ -428,7 +445,7 @@
                     body: JSON.stringify({
                         token: token,
                         station_id: stationId,
-                        image: base64Image
+                        images: images
                     })
                 });
 
@@ -510,9 +527,15 @@
                 countElement.textContent = nextCount.toLocaleString('id-ID');
             } else {
                 container.className = 'result-box-danger';
+                const failureTitle = result.attendance_closed
+                    ? 'ABSENSI DITUTUP'
+                    : (result.already_recorded
+                        ? 'ABSENSI SUDAH TERCATAT'
+                        : (result.attempts_exhausted ? 'BATAS 3 PERCOBAAN TERCAPAI' : 'VERIFIKASI WAJAH GAGAL'));
                 container.innerHTML = `
                     <div class="display-1 mb-2"><i class="bi bi-x-circle-fill"></i></div>
-                    <h2 class="fw-bold mb-2">${result.attempts_exhausted ? 'BATAS 3 PERCOBAAN TERCAPAI' : 'VERIFIKASI WAJAH GAGAL'}</h2>
+                    <h2 class="fw-bold mb-2">${failureTitle}</h2>
+                    ${result.session_label ? `<p class="fw-semibold mb-2">${escapeKioskText(result.session_label)}</p>` : ''}
                     <h4 class="fw-semibold my-2">${escapeKioskText(result.user ? result.user.name : (result.name || ''))}</h4>
                     <p class="mt-3 mb-0">${escapeKioskText(result.message || 'Pastikan wajah sesuai dengan pemilik kartu RFID.')}</p>
                 `;

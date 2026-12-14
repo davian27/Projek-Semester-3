@@ -34,12 +34,12 @@ class FaceRecognitionService
     /**
      * Verify face image against registered embedding of user_id.
      */
-    public function verify(int $userId, string $base64Image): array
+    public function verify(int $userId, array $base64Images): array
     {
         try {
-            $response = Http::timeout(10)->post("{$this->baseUrl}/verify", [
+            $response = Http::connectTimeout(5)->timeout(30)->post("{$this->baseUrl}/verify", [
                 'user_id' => $userId,
-                'image' => $base64Image,
+                'images' => $base64Images,
             ]);
 
             if ($response->successful()) {

@@ -59,11 +59,15 @@ Route::middleware(['auth', 'admin'])->prefix('admin')->group(function () {
     // Attendance History & Recaps
     Route::get('/attendance', [AttendanceController::class, 'history'])->name('attendance.history');
     Route::get('/reports', [ReportController::class, 'index'])->name('reports.index');
+    Route::get('/reports/print', [ReportController::class, 'print'])->name('reports.print');
+    Route::get('/reports/export/excel', [ReportController::class, 'exportExcel'])->name('reports.export.excel');
 
     // Device Management
     Route::get('/devices', [DeviceController::class, 'index'])->name('devices.index');
     Route::post('/devices', [DeviceController::class, 'store'])->name('devices.store');
     Route::delete('/devices/{device}', [DeviceController::class, 'destroy'])->name('devices.destroy');
+
+    Route::post('/devices/face-test-mode', [DeviceController::class, 'toggleFaceTestMode'])->name('devices.face-test-mode');
 
     // Settings
     Route::get('/settings', [SettingController::class, 'index'])->name('settings.index');

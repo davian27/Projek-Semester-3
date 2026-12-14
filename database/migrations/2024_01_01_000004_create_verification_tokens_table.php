@@ -17,7 +17,9 @@ return new class extends Migration
             $table->foreignId('user_id')->nullable()->constrained('users')->onDelete('cascade');
             $table->string('rfid_uid');
             $table->string('device_code');
-            $table->timestamp('expires_at');
+            // Declare a default explicitly so older MariaDB configurations do
+            // not add ON UPDATE CURRENT_TIMESTAMP to this first TIMESTAMP.
+            $table->timestamp('expires_at')->useCurrent();
             $table->boolean('used')->default(false);
             $table->timestamps();
         });

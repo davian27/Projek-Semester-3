@@ -18,12 +18,14 @@ class VerificationToken extends Model
         'used',
         'face_attempts',
         'claimed_by',
+        'is_test',
     ];
 
     protected $casts = [
         'expires_at' => 'datetime',
         'used' => 'boolean',
         'face_attempts' => 'integer',
+        'is_test' => 'boolean',
     ];
 
     public function user()

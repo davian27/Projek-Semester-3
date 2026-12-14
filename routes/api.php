@@ -23,6 +23,8 @@ Route::post('/device/heartbeat', [ESP32Controller::class, 'heartbeat'])
 // Android attendance station: ESP32 remains responsible for reading RFID cards.
 Route::get('/attendance/mobile-settings', [AttendanceController::class, 'mobileSettings'])
     ->middleware('throttle:30,1');
+Route::post('/attendance/close-station-sessions', [AttendanceController::class, 'closeStationSessions'])
+    ->middleware('throttle:30,1');
 Route::get('/attendance/active-session', [AttendanceController::class, 'checkActiveRfidSession'])
     ->middleware('throttle:90,1');
 Route::post('/attendance/verify-face', [AttendanceController::class, 'verifyFace'])

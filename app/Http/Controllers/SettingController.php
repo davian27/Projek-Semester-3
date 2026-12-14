@@ -22,7 +22,7 @@ class SettingController extends Controller
             'jam_masuk' => '07:30',
             'jam_istirahat' => '12:00',
             'jam_pulang' => '16:00',
-            'toleransi_terlambat' => 15,
+            'toleransi_terlambat' => 30,
             'school_name' => 'Nama Sekolah Anda',
             'school_tagline' => 'Berprestasi • Berkarakter • Berdaya Saing',
             'school_slogan' => 'Disiplin Hari Ini, Sukses di Masa Depan',
